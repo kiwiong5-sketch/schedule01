@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>입고일정 보고서 생성기</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+  :root {
+    --bg:#f5f4f0; --surface:#fff; --border:#d8d4cb; --border-strong:#a09890;
+    --text-primary:#1a1714; --text-secondary:#5a534e; --text-muted:#9a928c;
+    --accent:#1c3f6e; --accent-light:#e8edf5; --confirm:#2d5a1b;
+    --header-bg:#1a1714; --error:#7a3020; --error-light:#f5ebe8;
+    --cat-협동:#1c3f6e; --cat-양팔:#3d6b3a; --cat-s100:#7a3020;
+    --cat-협동-bg:#e8edf5; --cat-양팔-bg:#e8f0e7; --cat-s100-bg:#f5ebe8;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family:'Noto Sans KR',-apple-system,sans-serif; background:var(--bg); color:var(--text-primary); min-height:100vh; padding:40px 24px; }
+
+  /* ── 헤더 ── */
+  .app-header { background:var(--header-bg); color:#fff; padding:22px 32px; border-radius:6px 6px 0 0; margin-bottom:2px; display:flex; justify-content:space-between; align-items:center; }
+  .app-header h1 { font-size:17px; font-weight:700; }
+  .app-header .sub { font-size:11px; color:rgba(255,255,255,0.45); margin-top:4px; font-family:monospace; }
+  .version-badge { font-size:10px; font-family:monospace; background:rgba(255,255,255,0.1); padding:4px 10px; border-radius:3px; color:rgba(255,255,255,0.6); }
+
+  /* ── 업로드 ── */
+  .upload-zone { background:var(--surface); border:2px dashed var(--border); border-radius:0 0 6px 6px; padding:36px 32px; text-align:center; cursor:pointer; transition:border-color .2s,background .2s; margin-bottom:14px; }
+  .upload-zone.dragover { border-color:var(--accent); background:var(--accent-light); }
+  .upload-zone.has-file { border-style:solid; border-color:var(--confirm); background:#f0f6ee; }
+  .upload-icon { width:44px; height:44px; margin:0 auto 12px; background:var(--accent-light); border-radius:8px; display:flex; align-items:center; justify-content:center; }
+  .upload-icon svg { width:22px; height:22px; stroke:var(--accent); fill:none; stroke-width:1.5; }
+  .upload-title { font-size:14px; font-weight:600; margin-bottom:5px; }
+  .upload-desc { font-size:12px; color:var(--text-muted); }
+  .file-info { display:none; margin-top:10px; }
+  .has-file .file-info { display:block; }
+  .has-file .upload-title { color:var(--confirm); }
+  .file-name-text { font-size:13px; font-weight:600; color:var(--confirm); }
+  .file-meta { font-size:11px; color:var(--text-muted); margin-top:3px; font-family:monospace; }
+  #file-input { display:none; }
+
+  /* ── 생성 버튼 ── */
+  .btn-generate { width:100%; background:var(--header-bg); color:#fff; border:none; border-radius:6px; padding:13px 24px; font-size:14px; font-weight:700; cursor:pointer; transition:opacity .15s,transform .1s; display:flex; align-items:center; justify-content:center; gap:8px; }
+  .btn-generate:hover { opacity:.88; }
+  .btn-generate:active { transform:scale(0.99); }
+  .btn-generate:disabled { opacity:.4; cursor:not-allowed; }
+
+  /* ── 진행 ── */
+  .progress-area { display:none; margin-top:14px; background:var(--surface); border:1px solid var(--border); border-radius:6px; padding:16px 20px; }
+  .progress-area.show { display:block; }
+  .progress-step { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--text-muted); margin-bottom:7px; }
+  .progress-step:last-child { margin-bottom:0; }
+  .progress-step.active { color:var(--text-primary); font-weight:600; }
+  .progress-step.done { color:var(--confirm); }
+  .step-dot { width:8px; height:8px; border-radius:50%; background:var(--border); flex-shrink:0; }
+  .progress-step.active .step-dot { background:var(--accent); animation:pulse 1s infinite; }
+  .progress-step.done .step-dot { background:var(--confirm); }
+  @keyframes pulse { 0%,100%{opacity:1}50%{opacity:.4} }
+  .progress-bar-wrap { background:#eeebe5; border-radius:3px; height:4px; margin-top:10px; overflow:hidden; }
+  .progress-bar { background:var(--accent); height:4px; border-radius:3px; width:0%; transition:width .3s; }
+
+  /* ── 에러 ── */
+  .error-box { display:none; background:var(--error-light); border:1px solid #e0b8b0; border-radius:6px; padding:13px 17px; margin-top:13px; font-size:12px; color:var(--error); line-height:1.8; }
+  .error-box.show { display:block; }
+
+  /* ── 보고서 영역 ── */
+  .report-area { display:none; margin-top:20px; }
+  .report-area.show { display:block; }
+
+  /* ── 네비게이션 패널 ── */
+  .nav-panel {
+    background:var(--surface); border:1px solid var(--border);
+    border-radius:6px 6px 0 0; border-bottom:none;
+    padding:14px 16px 0;
+  }
+
+  /* 빠른 접근 탭 (이번 주 / 다음 주) */
+  .quick-tabs { display:flex; gap:8px; margin-bottom:14px; }
+  .quick-tab {
+    flex:1; padding:10px 12px; background:var(--bg); color:var(--text-muted);
+    border:1.5px solid var(--border); border-radius:6px;
+    font-size:13px; font-weight:700; cursor:pointer;
+    display:flex; flex-direction:column; align-items:center; gap:2px;
+    transition:all .15s;
+  }
+  .quick-tab:hover { border-color:var(--border-strong); color:var(--text-secondary); }
+  .quick-tab.active { border-color:var(--accent); background:var(--accent-light); color:var(--accent); }
+  .quick-tab .q-range { font-size:10px; font-family:monospace; font-weight:400; opacity:.7; }
+  .quick-tab.active .q-range { opacity:1; }
+  .tab-badge { display:inline-block; font-size:9px; font-family:monospace; padding:1px 5px; border-radius:2px; margin-left:4px; vertical-align:middle; }
+  .badge-ready { background:#e8f0e7; color:#3d6b3a; }
+  .badge-empty { background:#eeebe5; color:var(--text-muted); }
+
+  /* 구분선 */
+  .nav-divider { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+  .nav-divider-line { flex:1; height:1px; background:var(--border); }
+  .nav-divider-label { font-size:10px; color:var(--text-muted); white-space:nowrap; font-family:monospace; letter-spacing:.5px; }
+
+  /* 월·주 선택기 */
+  .week-picker { display:flex; align-items:center; gap:10px; padding-bottom:14px; flex-wrap:wrap; }
+  .month-select {
+    font-size:13px; font-weight:600; padding:7px 28px 7px 12px;
+    border:1.5px solid var(--border); border-radius:6px;
+    background:var(--bg); color:var(--text-primary);
+    appearance:none; cursor:pointer;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23888'/%3E%3C/svg%3E");
+    background-repeat:no-repeat; background-position:right 9px center;
+    min-width:90px;
+  }
+  .month-select:focus { outline:none; border-color:var(--accent); }
+  .week-btns { display:flex; gap:6px; flex-wrap:wrap; }
+  .week-btn {
+    padding:7px 14px; font-size:12px; font-weight:600;
+    border:1.5px solid var(--border); border-radius:5px;
+    background:var(--bg); color:var(--text-secondary); cursor:pointer;
+    transition:all .12s; white-space:nowrap;
+  }
+  .week-btn:hover { border-color:var(--border-strong); color:var(--text-primary); }
+  .week-btn.active { border-color:var(--accent); background:var(--accent-light); color:var(--accent); }
+  .week-btn.empty-week { opacity:.4; cursor:not-allowed; }
+
+  /* ── 툴바 + 프레임 ── */
+  .report-toolbar { background:var(--surface); border:1px solid var(--border); border-top:none; padding:9px 14px; display:flex; justify-content:space-between; align-items:center; }
+  .stats-row { display:flex; gap:6px; flex-wrap:wrap; }
+  .stat-chip { font-size:11px; padding:3px 9px; border-radius:3px; font-family:monospace; font-weight:600; }
+  .chip-협동 { background:var(--cat-협동-bg); color:var(--cat-협동); }
+  .chip-양팔 { background:var(--cat-양팔-bg); color:var(--cat-양팔); }
+  .chip-s100 { background:var(--cat-s100-bg); color:var(--cat-s100); }
+  .btn-download { font-size:11px; padding:6px 13px; background:var(--bg); border:1px solid var(--border); border-radius:4px; cursor:pointer; color:var(--text-primary); }
+  .btn-download:hover { background:#eceae5; }
+  .frame-wrapper { border:1px solid var(--border); border-top:none; border-radius:0 0 6px 6px; background:#fff; }
+  iframe#report-frame { width:100%; min-height:500px; display:block; border:none; }
+
+  .spinner { display:inline-block; width:12px; height:12px; border:2px solid rgba(255,255,255,0.3); border-top-color:#fff; border-radius:50%; animation:spin .7s linear infinite; }
+  @keyframes spin { to{transform:rotate(360deg)} }
+</style>
+</head>
+<body>
+
+<div class="app-header">
+  <div>
+    <h1>원재료 입고일정 보고서 생성기</h1>
+    <div class="sub">WEEKLY INCOMING MATERIAL REPORT GENERATOR</div>
+  </div>
+  <div class="version-badge">v6.0</div>
+</div>
+
+<div class="upload-zone" id="upload-zone" onclick="document.getElementById('file-input').click()">
+  <input type="file" id="file-input" accept=".xlsx,.xls">
+  <div class="upload-icon">
+    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
+  </div>
+  <div class="upload-title">Excel 파일을 여기에 끌어다 놓거나 클릭하여 선택</div>
+  <div class="upload-desc">.xlsx / .xls 형식 지원</div>
+  <div class="file-info">
+    <div class="file-name-text" id="file-name-display"></div>
+    <div class="file-meta" id="file-meta-display"></div>
+  </div>
+</div>
+
+<button class="btn-generate" id="btn-generate" disabled onclick="generate()">전체 주차 보고서 생성</button>
+
+<div class="progress-area" id="progress-area">
+  <div class="progress-step" id="step-1"><div class="step-dot"></div>파일 파싱 중...</div>
+  <div class="progress-step" id="step-2"><div class="step-dot"></div>전체 주차 감지 중...</div>
+  <div class="progress-step" id="step-3"><div class="step-dot"></div><span id="step3-text">보고서 생성 중...</span></div>
+  <div class="progress-step" id="step-4"><div class="step-dot"></div>완료</div>
+  <div class="progress-bar-wrap"><div class="progress-bar" id="progress-bar"></div></div>
+</div>
+
+<div class="error-box" id="error-box"></div>
+
+<!-- 보고서 영역 -->
+<div class="report-area" id="report-area">
+  <div class="nav-panel">
+    <!-- 빠른 접근: 이번 주 / 다음 주 -->
+    <div class="quick-tabs">
+      <button class="quick-tab" id="qtab-0" onclick="showWeek(thisWeekKey)">
+        <span>이번 주 <span class="tab-badge" id="qbadge-0"></span></span>
+        <span class="q-range" id="qrange-0"></span>
+      </button>
+      <button class="quick-tab" id="qtab-1" onclick="showWeek(nextWeekKey)">
+        <span>다음 주 <span class="tab-badge" id="qbadge-1"></span></span>
+        <span class="q-range" id="qrange-1"></span>
+      </button>
+    </div>
+
+    <!-- 구분 -->
+    <div class="nav-divider">
+      <div class="nav-divider-line"></div>
+      <div class="nav-divider-label">기타 주차 조회</div>
+      <div class="nav-divider-line"></div>
+    </div>
+
+    <!-- 월 + 주 선택 -->
+    <div class="week-picker">
+      <select class="month-select" id="month-select" onchange="onMonthChange()"></select>
+      <div class="week-btns" id="week-btns"></div>
+    </div>
+  </div>
+
+  <div class="report-toolbar">
+    <div class="stats-row" id="stats-row"></div>
+    <button class="btn-download" onclick="downloadReport()">HTML 다운로드</button>
+  </div>
+  <div class="frame-wrapper">
+    <iframe id="report-frame" frameborder="0"></iframe>
+  </div>
+</div>
+
+<script>
+/* ─────────────────────────────────────────
+   전역 상태
+───────────────────────────────────────── */
+let uploadedFile = null;
+let allReports   = {};   // mondayKey → { html, weekData, month, weekNum, label, range }
+let byMonth      = {};   // monthKey (YYYY-MM) → [mondayKey, ...]
+let thisWeekKey  = '';
+let nextWeekKey  = '';
+let currentKey   = '';
+let fileName     = '';
+
+/* ─────────────────────────────────────────
+   날짜 유틸
+───────────────────────────────────────── */
+function getMondayOf(d) {
+  const day = d.getDay();
+  const m   = new Date(d);
+  m.setDate(d.getDate() - (day === 0 ? 6 : day - 1));
+  return new Date(m.getFullYear(), m.getMonth(), m.getDate());
+}
+function dateKey(d)  { return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; }
+function pad(n)      { return String(n).padStart(2,'0'); }
+function monthKey(d) { return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; }
+function weekOfMonth(monday) { return Math.ceil(monday.getDate() / 7); }
+function rangeStr(weekDates) {
+  const s = weekDates[0], e = weekDates[4];
+  return `${s.getMonth()+1}/${s.getDate()} ~ ${e.getMonth()+1}/${e.getDate()}`;
+}
+function weekDatesFromMonday(monday) {
+  return Array.from({length:5}, (_, i) => {
+    const d = new Date(monday);
+    d.setDate(monday.getDate() + i);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  });
+}
+function excelSerialToDate(serial) {
+  if (typeof serial !== 'number' || serial < 25569 || serial > 80000) return null;
+  const d = new Date(Math.round((serial - 25569) * 86400000));
+  return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+function cellToDate(cell) {
+  if (!cell || cell.v == null) return null;
+  if (cell.v instanceof Date) return new Date(cell.v.getFullYear(), cell.v.getMonth(), cell.v.getDate());
+  if (typeof cell.v === 'number') return excelSerialToDate(cell.v);
+  if (typeof cell.v === 'string') {
+    const m = cell.v.trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (m) return new Date(+m[1], +m[2]-1, +m[3]);
+  }
+  return null;
+}
+
+/* ─────────────────────────────────────────
+   파일 처리
+───────────────────────────────────────── */
+const zone = document.getElementById('upload-zone');
+zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('dragover'); });
+zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+zone.addEventListener('drop', e => { e.preventDefault(); zone.classList.remove('dragover'); if(e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]); });
+document.getElementById('file-input').addEventListener('change', e => { if(e.target.files[0]) handleFile(e.target.files[0]); });
+
+function handleFile(file) {
+  if (!file.name.match(/\.(xlsx|xls)$/i)) { showError('Excel 파일(.xlsx, .xls)만 지원합니다.'); return; }
+  uploadedFile = file;
+  fileName     = file.name;
+  zone.classList.add('has-file');
+  document.getElementById('file-name-display').textContent = '📎 ' + file.name;
+  document.getElementById('file-meta-display').textContent = (file.size/1024).toFixed(0) + ' KB';
+  document.getElementById('btn-generate').disabled = false;
+  hideError();
+}
+
+/* ─────────────────────────────────────────
+   메인 생성
+───────────────────────────────────────── */
+function setStep(n) {
+  for (let i = 1; i <= 4; i++) {
+    const el = document.getElementById(`step-${i}`);
+    el.className = 'progress-step' + (i < n ? ' done' : i === n ? ' active' : '');
+  }
+}
+function setBar(pct) { document.getElementById('progress-bar').style.width = pct + '%'; }
+function showError(msg) { const b = document.getElementById('error-box'); b.innerHTML = msg; b.classList.add('show'); }
+function hideError()    { document.getElementById('error-box').classList.remove('show'); }
+function sleep(ms)      { return new Promise(r => setTimeout(r, ms)); }
+function countItems(grouped) {
+  return Object.values(grouped).reduce((s,dates) =>
+    s + Object.values(dates).reduce((s2,cos) =>
+      s2 + Object.values(cos).reduce((s3,items) => s3+items.length, 0), 0), 0);
+}
+
+async function generate() {
+  if (!uploadedFile) return;
+  hideError();
+  allReports = {}; byMonth = {};
+  const btn = document.getElementById('btn-generate');
+  btn.disabled = true;
+  btn.innerHTML = '<div class="spinner"></div> 생성 중...';
+  document.getElementById('progress-area').classList.add('show');
+  document.getElementById('report-area').classList.remove('show');
+  setBar(0);
+
+  try {
+    setStep(1);
+    const wb = await readWorkbook(uploadedFile);
+
+    setStep(2);
+    await sleep(80);
+    // 헤더행에서 모든 날짜 열 탐색
+    const { headerRow, allDateCols } = findAllDateCols(wb);
+    if (Object.keys(allDateCols).length === 0) throw new Error('날짜 열을 찾을 수 없습니다.');
+
+    // 날짜들을 주(Monday) 단위로 그룹
+    const weekMap = {}; // mondayKey → [dateKeys sorted]
+    for (const dk of Object.keys(allDateCols)) {
+      const d      = new Date(dk + 'T00:00:00');
+      const monday = getMondayOf(d);
+      const mk     = dateKey(monday);
+      if (!weekMap[mk]) weekMap[mk] = { monday, cols: {} };
+      weekMap[mk].cols[dk] = allDateCols[dk];
+    }
+
+    const sortedMondays = Object.keys(weekMap).sort();
+    const totalWeeks    = sortedMondays.length;
+
+    // 이번 주 / 다음 주 키 계산
+    const todayMonday = getMondayOf(new Date());
+    const nextMonday  = new Date(todayMonday); nextMonday.setDate(todayMonday.getDate() + 7);
+    thisWeekKey = dateKey(todayMonday);
+    nextWeekKey = dateKey(nextMonday);
+
+    setStep(3);
+    await sleep(50);
+
+    // 각 주 보고서 생성
+    for (let i = 0; i < totalWeeks; i++) {
+      const mk     = sortedMondays[i];
+      const { monday, cols } = weekMap[mk];
+      const weekDates = weekDatesFromMonday(monday);
+      const todayKey  = dateKey(new Date());
+      const isThisWeek = mk === thisWeekKey;
+
+      const weekMeta = weekDates.map(d => ({
+        key:     dateKey(d),
+        dayKo:   ['일','월','화','수','목','금','토'][d.getDay()],
+        label:   `${d.getMonth()+1}/${d.getDate()}`,
+        isToday: isThisWeek && dateKey(d) === todayKey
+      }));
+
+      const grouped = extractForCols(wb, headerRow, cols, weekMeta.map(w=>w.key));
+      const wom     = weekOfMonth(monday);
+      const mKey    = monthKey(monday);
+      const mLabel  = `${monday.getMonth()+1}월`;
+      const wLabel  = isThisWeek ? '이번 주' : mk === nextWeekKey ? '다음 주' : `${mLabel} ${wom}주`;
+
+      const html = buildReportHtml({grouped, weekMeta}, fileName, wLabel);
+
+      allReports[mk] = {
+        html, grouped, weekMeta,
+        monthKey: mKey, monthLabel: mLabel,
+        weekNum: wom, weekLabel: wLabel,
+        range: rangeStr(weekDates)
+      };
+
+      if (!byMonth[mKey]) byMonth[mKey] = [];
+      byMonth[mKey].push(mk);
+
+      document.getElementById('step3-text').textContent = `보고서 생성 중... (${i+1}/${totalWeeks}주)`;
+      setBar(Math.round((i+1) / totalWeeks * 100));
+      if (i % 5 === 0) await sleep(10); // UI 숨김 방지
+    }
+
+    setStep(4);
+    buildNav();
+    document.getElementById('report-area').classList.add('show');
+
+    // 이번 주가 있으면 이번 주, 없으면 첫 주 표시
+    const defaultKey = allReports[thisWeekKey] ? thisWeekKey : sortedMondays[0];
+    showWeek(defaultKey);
+
+  } catch(err) {
+    showError(err.message || '알 수 없는 오류가 발생했습니다.');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '보고서 재생성';
+  }
+}
+
+/* ─────────────────────────────────────────
+   SheetJS 파싱
+───────────────────────────────────────── */
+function readWorkbook(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = e => {
+      try { resolve(XLSX.read(e.target.result, {type:'array', cellDates:false})); }
+      catch(err) { reject(new Error('파일 파싱 실패: ' + err.message)); }
+    };
+    reader.onerror = () => reject(new Error('파일 읽기 실패'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function findAllDateCols(wb) {
+  const ws     = wb.Sheets[wb.SheetNames[0]];
+  const ref    = XLSX.utils.decode_range(ws['!ref'] || 'A1:A1');
+  const maxCol = ref.e.c;
+  const getCell = (r,c) => ws[XLSX.utils.encode_cell({r,c})] || null;
+
+  let headerRow    = -1;
+  const allDateCols = {};
+
+  for (let r = 0; r <= Math.min(9, ref.e.r); r++) {
+    for (let c = 10; c <= maxCol; c++) {
+      const d = cellToDate(getCell(r, c));
+      if (d) {
+        const k = dateKey(d);
+        allDateCols[k] = c;
+        if (headerRow === -1) headerRow = r;
+      }
+    }
+    if (headerRow === r) break;
+  }
+  return { headerRow, allDateCols };
+}
+
+function extractForCols(wb, headerRow, colMap, weekKeys) {
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const ref = XLSX.utils.decode_range(ws['!ref']);
+  const maxRow = ref.e.r;
+  const weekKeySet = new Set(weekKeys);
+
+  const getCell    = (r,c) => ws[XLSX.utils.encode_cell({r,c})] || null;
+  const getCellStr = (r,c) => {
+    const cell = getCell(r,c);
+    if (!cell || cell.v == null) return null;
+    const s = String(cell.v).trim();
+    return (s===''||s==='　') ? null : s;
+  };
+
+  const SKIP    = new Set(['입고완료','발주취소','발주삭제']);
+  const grouped = {};
+
+  for (let r = headerRow + 1; r <= maxRow; r++) {
+    const cat     = getCellStr(r, 1);
+    const company = getCellStr(r, 3);
+    if (!cat || !company) continue;
+    const note = getCellStr(r, 8) || '';
+    if (SKIP.has(note)) continue;
+    const item = getCellStr(r, 6) || '';
+
+    for (const [dk, col] of Object.entries(colMap)) {
+      if (!weekKeySet.has(dk)) continue;
+      const cell = getCell(r, col);
+      if (!cell || cell.v == null) continue;
+      const qtyStr = String(cell.v).trim();
+      if (!qtyStr || qtyStr === '　' || qtyStr === '0') continue;
+
+      if (!grouped[cat])              grouped[cat] = {};
+      if (!grouped[cat][dk])          grouped[cat][dk] = {};
+      if (!grouped[cat][dk][company]) grouped[cat][dk][company] = [];
+      grouped[cat][dk][company].push({item, qty:qtyStr});
+    }
+  }
+  return grouped;
+}
+
+/* ─────────────────────────────────────────
+   네비게이션 빌드
+───────────────────────────────────────── */
+function buildNav() {
+  // 빠른 탭
+  for (const [i, key] of [[0, thisWeekKey],[1, nextWeekKey]]) {
+    const r = allReports[key];
+    document.getElementById(`qrange-${i}`).textContent = r ? r.range : '데이터 없음';
+    const badge = document.getElementById(`qbadge-${i}`);
+    if (r) {
+      const cnt = countItems(r.grouped);
+      badge.textContent = cnt > 0 ? cnt+'품목' : '없음';
+      badge.className = 'tab-badge ' + (cnt > 0 ? 'badge-ready' : 'badge-empty');
+    } else {
+      badge.textContent = '없음';
+      badge.className = 'tab-badge badge-empty';
+    }
+  }
+
+  // 월 선택 드롭다운
+  const sel = document.getElementById('month-select');
+  sel.innerHTML = '';
+  const sortedMonthKeys = Object.keys(byMonth).sort();
+  for (const mk of sortedMonthKeys) {
+    const opt   = document.createElement('option');
+    const d     = new Date(mk + '-01');
+    opt.value   = mk;
+    opt.textContent = `${d.getFullYear()}년 ${d.getMonth()+1}월`;
+    sel.appendChild(opt);
+  }
+
+  // 기본값: 이번 주가 속한 월 or 첫 번째 월
+  const defaultMonth = allReports[thisWeekKey]?.monthKey || sortedMonthKeys[0];
+  sel.value = defaultMonth;
+  buildWeekBtns(defaultMonth);
+}
+
+function onMonthChange() {
+  const mk = document.getElementById('month-select').value;
+  buildWeekBtns(mk);
+}
+
+function buildWeekBtns(mKey) {
+  const container  = document.getElementById('week-btns');
+  container.innerHTML = '';
+  const mondayKeys = (byMonth[mKey] || []).sort();
+
+  // 해당 월에 존재하는 주차 번호들 확인
+  const existingWoms = new Set(mondayKeys.map(mk => allReports[mk]?.weekNum));
+
+  // 1~5주 버튼 렌더
+  for (let w = 1; w <= 5; w++) {
+    const btn    = document.createElement('button');
+    btn.className = 'week-btn';
+    btn.textContent = `${w}주`;
+
+    // 해당 주가 존재하는지 찾기
+    const mondayKey = mondayKeys.find(mk => allReports[mk]?.weekNum === w);
+    if (mondayKey) {
+      btn.onclick = () => showWeek(mondayKey);
+    } else {
+      btn.classList.add('empty-week');
+      btn.disabled = true;
+    }
+    container.appendChild(btn);
+  }
+}
+
+/* ─────────────────────────────────────────
+   주 전환 (즉시)
+───────────────────────────────────────── */
+function showWeek(mondayKey) {
+  const r = allReports[mondayKey];
+  if (!r) return;
+  currentKey = mondayKey;
+
+  // 빠른 탭 활성화 표시
+  document.getElementById('qtab-0').classList.toggle('active', mondayKey === thisWeekKey);
+  document.getElementById('qtab-1').classList.toggle('active', mondayKey === nextWeekKey);
+
+  // 월 선택 + 주 버튼 동기화
+  const sel = document.getElementById('month-select');
+  if (sel.value !== r.monthKey) {
+    sel.value = r.monthKey;
+    buildWeekBtns(r.monthKey);
+  }
+  // 주 버튼 활성화
+  const btns = document.querySelectorAll('.week-btn');
+  btns.forEach(btn => {
+    btn.classList.toggle('active',
+      !btn.disabled && btn.textContent === `${r.weekNum}주` && r.monthKey === sel.value);
+  });
+
+  // iframe 교체
+  const frame = document.getElementById('report-frame');
+  frame.src = URL.createObjectURL(new Blob([r.html], {type:'text/html'}));
+  frame.onload = () => {
+    try { frame.style.height = (frame.contentDocument.body.scrollHeight + 40) + 'px'; } catch(e) {}
+  };
+
+  // 통계 칩
+  const statsRow = document.getElementById('stats-row');
+  statsRow.innerHTML = '';
+  const chipClass = {'협동':'chip-협동','양팔':'chip-양팔','S100':'chip-s100'};
+  for (const [cat, dates] of Object.entries(r.grouped)) {
+    let count = 0;
+    for (const cos of Object.values(dates)) for (const items of Object.values(cos)) count += items.length;
+    if (count > 0) {
+      const chip = document.createElement('span');
+      chip.className = 'stat-chip ' + (chipClass[cat]||'chip-협동');
+      chip.textContent = `${cat} · ${count}품목`;
+      statsRow.appendChild(chip);
+    }
+  }
+}
+
+/* ─────────────────────────────────────────
+   보고서 HTML 빌드
+───────────────────────────────────────── */
+function buildReportHtml({grouped, weekMeta}, fn, weekLabel) {
+  const CATS      = ['협동','양팔','S100'];
+  const CAT_COLOR = {'협동':'#1c3f6e','양팔':'#3d6b3a','S100':'#7a3020'};
+  const CAT_BG    = {'협동':'#e8edf5','양팔':'#e8f0e7','S100':'#f5ebe8'};
+  const ITEM_LIMIT = 10;
+
+  const dateRange = `${weekMeta[0].label}(${weekMeta[0].dayKo}) ~ ${weekMeta[4].label}(${weekMeta[4].dayKo})`;
+  const today = new Date();
+  const todayStr = `${today.getFullYear()}.${pad(today.getMonth()+1)}.${pad(today.getDate())}`;
+
+  const thCells = weekMeta.map(w => `
+    <th><div class="th-inner">
+      <span class="day-ko">${w.dayKo}</span>
+      <span class="day-date">${w.label}</span>
+      ${w.isToday ? '<span class="today-badge">TODAY</span>' : ''}
+    </div></th>`).join('');
+
+  const bodyRows = CATS.map(cat => {
+    const catDates = grouped[cat] || {};
+    const cells = weekMeta.map(w => {
+      const companies = catDates[w.key] || {};
+      const entries   = Object.entries(companies);
+      if (!entries.length) return `<td class="data-cell empty"><div class="no-data">— 입고 없음 —</div></td>`;
+
+      const entryHtml = entries.map(([company, items]) => {
+        const shown = items.slice(0, ITEM_LIMIT);
+        const rest  = items.length - ITEM_LIMIT;
+        return `<div class="entry">
+          <div class="entry-company">
+            <div class="company-dot" style="background:${CAT_COLOR[cat]}"></div>
+            ${esc(company)}${items.length>1?`<span class="item-count">${items.length}품목</span>`:''}
+          </div>
+          ${shown.map(({item,qty})=>`<div class="entry-item"><span class="item-name">${esc(item)}</span><span class="item-qty">${esc(qty)} ea</span></div>`).join('')}
+          ${rest>0?`<div class="entry-more">외 ${rest}종</div>`:''}
+        </div>`;
+      }).join('');
+      return `<td class="data-cell">${entryHtml}</td>`;
+    }).join('');
+    return `<tr>
+      <td class="cat-cell" style="background:${CAT_BG[cat]};color:${CAT_COLOR[cat]};border-right-color:${CAT_COLOR[cat]}">${cat}</td>
+      ${cells}
+    </tr>`;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html lang="ko"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>입고일정 주간보고 (${weekLabel})</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f5f4f0;--surface:#fff;--border:#d8d4cb;--border-strong:#a09890;
+--text-primary:#1a1714;--text-secondary:#5a534e;--text-muted:#9a928c;--confirm:#2d5a1b;--header-bg:#1a1714;}
+*{margin:0;padding:0;box-sizing:border-box;}
+body{font-family:'Noto Sans KR',sans-serif;background:var(--bg);color:var(--text-primary);padding:26px 20px;}
+.report-header{background:var(--header-bg);color:#fff;padding:22px 30px;border-radius:4px 4px 0 0;display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:2px;}
+.report-header h1{font-size:18px;font-weight:700;}
+.week-tag{display:inline-block;background:rgba(255,255,255,0.15);font-size:10px;font-family:'IBM Plex Mono',monospace;padding:2px 7px;border-radius:3px;margin-left:8px;vertical-align:middle;}
+.report-header .subtitle{font-size:11px;color:rgba(255,255,255,0.5);margin-top:5px;font-family:'IBM Plex Mono',monospace;}
+.report-header .meta{text-align:right;font-size:11px;color:rgba(255,255,255,0.5);font-family:'IBM Plex Mono',monospace;line-height:1.9;}
+.report-header .meta strong{color:rgba(255,255,255,0.9);}
+.legend-bar{background:#2a2622;padding:9px 30px;display:flex;gap:20px;margin-bottom:16px;border-radius:0 0 4px 4px;flex-wrap:wrap;align-items:center;}
+.legend-item{display:flex;align-items:center;gap:6px;font-size:11px;color:rgba(255,255,255,0.55);font-family:'IBM Plex Mono',monospace;}
+.legend-dot{width:8px;height:8px;border-radius:2px;flex-shrink:0;}
+.table-wrapper{background:var(--surface);border:1px solid var(--border);border-radius:4px;overflow:hidden;}
+table{width:100%;border-collapse:collapse;table-layout:fixed;}
+col.c-cat{width:80px;}col.c-day{width:calc((100% - 80px)/5);}
+thead th{background:#f0ece5;padding:0;border-right:1px solid var(--border);border-bottom:2px solid var(--border-strong);text-align:center;}
+thead th:last-child{border-right:none;}
+th.cat-head{background:var(--header-bg);border-right:1px solid rgba(255,255,255,0.1);border-bottom:2px solid rgba(255,255,255,0.1);}
+.th-inner{padding:11px 8px;display:flex;flex-direction:column;align-items:center;gap:3px;}
+.day-ko{font-size:17px;font-weight:700;color:var(--text-primary);}
+.day-date{font-size:10px;color:var(--text-muted);font-family:'IBM Plex Mono',monospace;}
+.today-badge{background:var(--header-bg);color:#fff;font-size:9px;padding:2px 6px;border-radius:2px;margin-top:2px;font-family:'IBM Plex Mono',monospace;}
+tbody tr{border-bottom:1px solid var(--border);}tbody tr:last-child{border-bottom:none;}
+td.cat-cell{text-align:center;vertical-align:middle;border-right:1px solid;padding:14px 6px;writing-mode:vertical-rl;letter-spacing:3px;font-size:13px;font-weight:700;}
+td.data-cell{vertical-align:top;padding:12px 12px 10px;border-right:1px solid var(--border);font-size:12px;}
+td.data-cell:last-child{border-right:none;}
+td.data-cell.empty{background:#faf9f7;}
+.entry{margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed var(--border);}
+.entry:last-child{margin-bottom:0;padding-bottom:0;border-bottom:none;}
+.entry-company{font-weight:600;font-size:11.5px;color:var(--text-primary);margin-bottom:4px;display:flex;align-items:flex-start;gap:5px;}
+.company-dot{width:5px;height:5px;border-radius:50%;margin-top:4px;flex-shrink:0;}
+.entry-item{font-size:11px;color:var(--text-secondary);padding:2px 0 2px 10px;display:flex;justify-content:space-between;align-items:baseline;gap:8px;line-height:1.6;}
+.item-name{flex:1;min-width:0;}
+.item-qty{font-family:'Noto Sans KR',sans-serif;font-weight:700;font-size:12px;color:var(--confirm);white-space:nowrap;flex-shrink:0;letter-spacing:0.2px;}
+.item-count{display:inline-block;background:#eeebe5;color:var(--text-muted);font-size:9.5px;padding:1px 5px;border-radius:2px;font-family:'IBM Plex Mono',monospace;margin-left:3px;vertical-align:middle;}
+.entry-more{font-size:11px;color:var(--text-muted);padding:3px 0 0 10px;font-family:'IBM Plex Mono',monospace;font-style:italic;}
+.no-data{color:var(--text-muted);font-size:11px;text-align:center;padding:20px 0;letter-spacing:.4px;}
+.report-footer{margin-top:12px;display:flex;justify-content:space-between;font-size:10px;color:var(--text-muted);font-family:'IBM Plex Mono',monospace;padding:0 2px;}
+.note-badge{background:#eeebe5;padding:3px 8px;border-radius:2px;font-size:10px;color:var(--text-secondary);}
+</style></head><body>
+<div class="report-header">
+  <div>
+    <h1>원재료 입고일정 주간보고<span class="week-tag">${weekLabel}</span></h1>
+    <div class="subtitle">WEEKLY INCOMING MATERIAL SCHEDULE · ${dateRange}</div>
+  </div>
+  <div class="meta">
+    <div>작성일 <strong>${todayStr}</strong></div>
+    <div>기준 파일 <strong>${esc(fn)}</strong></div>
+    <div>구분 <strong>협동 / 양팔 / S100</strong></div>
+  </div>
+</div>
+<div class="legend-bar">
+  <div class="legend-item"><div class="legend-dot" style="background:#1c3f6e"></div>협동 로봇</div>
+  <div class="legend-item"><div class="legend-dot" style="background:#3d6b3a"></div>양팔 로봇</div>
+  <div class="legend-item"><div class="legend-dot" style="background:#7a3020"></div>S100</div>
+  <div class="legend-item" style="margin-left:auto"><div class="legend-dot" style="background:#2d5a1b"></div>수량 확정 품목만 표기</div>
+</div>
+<div class="table-wrapper">
+  <table>
+    <colgroup><col class="c-cat"><col class="c-day"><col class="c-day"><col class="c-day"><col class="c-day"><col class="c-day"></colgroup>
+    <thead><tr><th class="cat-head"></th>${thCells}</tr></thead>
+    <tbody>${bodyRows}</tbody>
+  </table>
+</div>
+<div class="report-footer">
+  <span class="note-badge">※ 입고완료·발주취소·발주삭제·수량 미입력 품목 제외</span>
+  <div>GENERATED · ${todayStr}</div>
+</div>
+</body></html>`;
+}
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+/* ─────────────────────────────────────────
+   다운로드
+───────────────────────────────────────── */
+function downloadReport() {
+  const r = allReports[currentKey];
+  if (!r) return;
+  const today = new Date();
+  const label = r.weekLabel.replace(/\s/g,'').replace(/[^가-힣0-9월주]/g,'');
+  const fname = `입고일정_${label}_${today.getFullYear()}${pad(today.getMonth()+1)}${pad(today.getDate())}.html`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([r.html], {type:'text/html'}));
+  a.download = fname;
+  a.click();
+}
+</script>
+</body>
+</html>
